@@ -1,20 +1,24 @@
 package com.example.demo.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
+import java.util.List;
+
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.*;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
-import java.util.ArrayList;
-import java.util.List;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 @Service
 public class AiSummaryService {
 
-    @Value("AIzaSyA1paksRSbxk8pD1PBxS3q7iojT39UCz4s")
-    private String apiKey;
+    private final String apiKey = "AIzaSyA1paksRSbxk8pD1PBxS3q7iojT39UCz4s";
 
     @Value("${gemini.model:gemini-3.6-flash}")
     private String model;
@@ -31,23 +35,36 @@ public class AiSummaryService {
             String text,
             String length) throws Exception {
 
-        if (apiKey == null || apiKey.isBlank()) {
+        // Validate API key
+        if (apiKey == null
+                || apiKey.isBlank()
+                || apiKey.equals("YOUR_NEW_GEMINI_API_KEY")) {
+
             throw new IllegalStateException(
-                    "Gemini API key is not configured");
+                    "Gemini API key is not configured."
+            );
         }
 
+        // Validate extracted text
         if (text == null || text.isBlank()) {
+
             throw new IllegalArgumentException(
-                    "No text available for summarization");
+                    "No text available for summarization."
+            );
         }
 
+        // Get summary instruction
         String instruction = getInstruction(length);
 
+        /*
+         * Prompt sent to Gemini
+         */
         String prompt = """
                 You are an intelligent document summarization assistant.
 
-                Analyze the following document.
+                Analyze the following document and create a useful summary.
 
+                Summary requirement:
                 %s
 
                 Return the response in exactly this format:
@@ -65,14 +82,25 @@ public class AiSummaryService {
 
                 Document:
                 %s
-                """.formatted(instruction, text);
+                """.formatted(
+                instruction,
+                text
+        );
 
+        /*
+         * Gemini REST API URL
+         */
         String url =
                 "https://generativelanguage.googleapis.com/v1beta/models/"
                         + model
                         + ":generateContent?key="
                         + apiKey;
 
+        /*
+         * Create JSON request body.
+         *
+         * ObjectMapper is used to safely escape the prompt.
+         */
         String requestBody = """
                 {
                   "contents": [
@@ -86,30 +114,79 @@ public class AiSummaryService {
                   ]
                 }
                 """.formatted(
-                        objectMapper.writeValueAsString(prompt));
+                objectMapper.writeValueAsString(prompt)
+        );
 
+        /*
+         * HTTP headers
+         */
         HttpHeaders headers = new HttpHeaders();
 
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setContentType(
+                MediaType.APPLICATION_JSON
+        );
 
+        /*
+         * HTTP request
+         */
         HttpEntity<String> request =
-                new HttpEntity<>(requestBody, headers);
+                new HttpEntity<>(
+                        requestBody,
+                        headers
+                );
 
-        ResponseEntity<String> response =
-                restTemplate.exchange(
-                        url,
-                        HttpMethod.POST,
-                        request,
-                        String.class);
+        /*
+         * Call Gemini
+         */
+        ResponseEntity<String> response;
 
-        if (!response.getStatusCode().is2xxSuccessful()) {
+        try {
+
+            response = restTemplate.exchange(
+                    url,
+                    HttpMethod.POST,
+                    request,
+                    String.class
+            );
+
+        } catch (Exception e) {
+
             throw new RuntimeException(
-                    "Gemini API error: "
-                            + response.getStatusCode());
+                    "Unable to connect to Gemini API: "
+                            + e.getMessage(),
+                    e
+            );
         }
 
+        /*
+         * Check HTTP status
+         */
+        if (!response.getStatusCode().is2xxSuccessful()) {
+
+            throw new RuntimeException(
+                    "Gemini API returned HTTP status: "
+                            + response.getStatusCode()
+            );
+        }
+
+        /*
+         * Check response body
+         */
+        if (response.getBody() == null
+                || response.getBody().isBlank()) {
+
+            throw new RuntimeException(
+                    "Gemini returned an empty response."
+            );
+        }
+
+        /*
+         * Parse Gemini response
+         */
         JsonNode root =
-                objectMapper.readTree(response.getBody());
+                objectMapper.readTree(
+                        response.getBody()
+                );
 
         JsonNode candidates =
                 root.path("candidates");
@@ -118,61 +195,130 @@ public class AiSummaryService {
                 || candidates.isEmpty()) {
 
             throw new RuntimeException(
-                    "Gemini returned no response");
+                    "Gemini returned no candidates."
+            );
+        }
+
+        JsonNode firstCandidate =
+                candidates.get(0);
+
+        JsonNode content =
+                firstCandidate.path("content");
+
+        JsonNode parts =
+                content.path("parts");
+
+        if (!parts.isArray()
+                || parts.isEmpty()) {
+
+            throw new RuntimeException(
+                    "Gemini returned no text content."
+            );
         }
 
         String result =
-                candidates
-                        .get(0)
-                        .path("content")
-                        .path("parts")
+                parts
                         .get(0)
                         .path("text")
                         .asText();
 
+        if (result == null
+                || result.isBlank()) {
+
+            throw new RuntimeException(
+                    "Gemini returned an empty summary."
+            );
+        }
+
+        /*
+         * Convert Gemini response into our
+         * SummaryResult object.
+         */
         return parseResult(result);
     }
 
+    /*
+     * Controls summary length.
+     */
     private String getInstruction(String length) {
 
-        if (length == null) {
+        if (length == null
+                || length.isBlank()) {
+
             length = "medium";
         }
 
         return switch (length.toLowerCase()) {
 
             case "short" ->
-                    "Create a very concise summary in about 3-5 sentences.";
+                    """
+                    Create a very concise summary
+                    in approximately 3-5 sentences.
+                    Focus only on the most important information.
+                    """;
 
             case "long" ->
-                    "Create a detailed summary covering all important concepts, facts and conclusions.";
+                    """
+                    Create a detailed summary covering
+                    all important concepts, facts,
+                    explanations and conclusions.
+                    """;
+
+            case "medium" ->
+                    """
+                    Create a balanced summary covering
+                    the main ideas and important details.
+                    """;
 
             default ->
-                    "Create a balanced summary covering the main ideas and important details.";
+                    """
+                    Create a balanced summary covering
+                    the main ideas and important details.
+                    """;
         };
     }
 
+    /*
+     * Parse Gemini's formatted response.
+     */
     private SummaryResult parseResult(String result) {
 
         String summary = "";
-        List<String> keyPoints = new ArrayList<>();
+
+        List<String> keyPoints =
+                new ArrayList<>();
+
         String suggestions = "";
 
+        /*
+         * Split at KEY POINTS
+         */
         String[] sections =
                 result.split(
                         "KEY POINTS:",
-                        2);
+                        2
+                );
 
+        /*
+         * Extract summary
+         */
         if (sections.length > 0) {
 
             String summaryPart =
                     sections[0]
-                            .replace("SUMMARY:", "")
+                            .replace(
+                                    "SUMMARY:",
+                                    ""
+                            )
                             .trim();
 
             summary = summaryPart;
         }
 
+        /*
+         * Extract key points
+         * and improvement suggestions.
+         */
         if (sections.length > 1) {
 
             String remaining =
@@ -181,8 +327,12 @@ public class AiSummaryService {
             String[] suggestionSections =
                     remaining.split(
                             "IMPROVEMENT SUGGESTIONS:",
-                            2);
+                            2
+                    );
 
+            /*
+             * Key points section
+             */
             String pointsPart =
                     suggestionSections[0];
 
@@ -192,27 +342,52 @@ public class AiSummaryService {
                 line = line.trim();
 
                 if (line.startsWith("-")) {
-                    keyPoints.add(
-                            line.substring(1).trim());
+
+                    String point =
+                            line.substring(1)
+                                    .trim();
+
+                    if (!point.isBlank()) {
+
+                        keyPoints.add(point);
+                    }
                 }
             }
 
+            /*
+             * Improvement suggestions
+             */
             if (suggestionSections.length > 1) {
 
                 suggestions =
-                        suggestionSections[1].trim();
+                        suggestionSections[1]
+                                .trim();
             }
+        }
+
+        /*
+         * Fallback if Gemini didn't follow
+         * the requested format perfectly.
+         */
+        if (summary.isBlank()) {
+
+            summary = result.trim();
         }
 
         return new SummaryResult(
                 summary,
                 keyPoints,
-                suggestions);
+                suggestions
+        );
     }
 
+    /*
+     * Response object returned to controller.
+     */
     public record SummaryResult(
             String summary,
             List<String> keyPoints,
-            String suggestions) {
+            String suggestions
+    ) {
     }
 }
