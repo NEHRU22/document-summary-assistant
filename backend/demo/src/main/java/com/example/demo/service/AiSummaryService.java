@@ -17,8 +17,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 @Service
 public class AiSummaryService {
-
-    private final String apiKey = "AIzaSyA1paksRSbxk8pD1PBxS3q7iojT39UCz4s";
+    @Value("${GEMINI_API_KEY}")
+    private String apiKey;
 
     @Value("${gemini.model:gemini-3.6-flash}")
     private String model;
